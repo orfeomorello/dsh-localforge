@@ -22,6 +22,7 @@
  */
 
 import {
+  CONTEXT_WINDOW_EXCEEDED_CODE,
   LlmAdapter,
   LlmError,
   ToolCallId,
@@ -164,17 +165,26 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
     const override = overrides.find(o => o.id === options.model)
 
     // -- 1. resolve context window and output cap
-    const contextWindow = override?.contextWindow ?? conn.defaultContextWindow ?? 32_768
+    let discovered: LmStudioLoadedModel | undefined
+    try {
+      const models = await this.opts.cache.get()
+      discovered = models.find(m => m.id === options.model)
+    } catch { /* best-effort discovery during stream */ }
+
+    const contextWindow = override?.contextWindow
+      ?? discovered?.contextWindow
+      ?? conn.defaultContextWindow
+      ?? 32_768
     const outputCap = options.maxTokens ?? override?.maxTokens ?? conn.defaultMaxTokens ?? 4_096
 
     // -- 2. token pre-flight (real tokenizer)
     const counter = counterFor('cl100k_base')
     const preflight = fitsContext(options, counter, contextWindow, outputCap)
     if (!preflight.fits) {
-      metrics.errors.inc({ model: options.model, code: 'OVERFLOW' })
+      metrics.errors.inc({ model: options.model, code: CONTEXT_WINDOW_EXCEEDED_CODE })
       throw new LlmError(
         `request exceeds context window: ~${preflight.inputTokens} in + ${outputCap} out > ${contextWindow}`,
-        'OVERFLOW',
+        CONTEXT_WINDOW_EXCEEDED_CODE,
       )
     }
 

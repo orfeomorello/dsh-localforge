@@ -4,6 +4,12 @@ All notable changes to LocalForge are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-17
+
+### Fixed
+- **Auto-discovered `contextWindow` in `stream()`**: both `ChatCompletionsAdapter` and `AnthropicMessagesAdapter` now read `discovered?.contextWindow` from the LM Studio listing cache during `stream()` pre-flight (matching `resolveModel()`), instead of falling back to `defaultContextWindow` (`32768`) when no per-model override is configured
+- **Automatic compaction / overflow recovery**: pre-flight context-window errors now throw the canonical `CONTEXT_WINDOW_EXCEEDED` (`CONTEXT_WINDOW_EXCEEDED_CODE`) instead of `'OVERFLOW'`, allowing DeepSeek Harness to intercept the error and compact conversation history automatically
+
 ## [0.1.4] - 2026-11-06
 
 ### Fixed

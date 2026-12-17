@@ -10,6 +10,7 @@ import { ChatCompletionsAdapter } from '../../src/adapter/chat-completions.ts'
 import { ListingCache } from '../../src/discovery/cache.ts'
 import { fetchListing } from '../../src/discovery/fetcher.ts'
 import { MockLmStudio } from './mock-lmstudio.ts'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 
 /** Minimal 1x1 transparent PNG. */
@@ -139,7 +140,7 @@ describe('ChatCompletionsAdapter (integration)', () => {
     expect(parts.some(p => p.type === 'image_url')).toBe(true)
   })
 
-  it('throws OVERFLOW when context window is exceeded', async () => {
+  it('throws CONTEXT_WINDOW_EXCEEDED when context window is exceeded', async () => {
     const opts: GenerateOptions = {
       provider: 'localforge',
       model: 'qwen/qwen3-8b',
@@ -149,8 +150,52 @@ describe('ChatCompletionsAdapter (integration)', () => {
         content: [{ type: 'text', text: 'hello world '.repeat(30_000) }],
       }] as never,
     }
-    await expect(async () => {
+    let caught: unknown
+    try {
       for await (const _c of adapter.stream(opts)) { /* drain */ }
-    }).rejects.toThrow(/context window/i)
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(LlmError)
+    expect((caught as LlmError).code).toBe(CONTEXT_WINDOW_EXCEEDED_CODE)
+    expect((caught as Error).message).toMatch(/context window/i)
+  })
+
+  it('uses discovered contextWindow when larger than defaultContextWindow', async () => {
+    const largeCache = new ListingCache(
+      async () => [{ id: 'qwen/qwen3-8b', contextWindow: 131_072, state: 'loaded' as const }],
+      () => 10_000,
+    )
+    const largeAdapter = new ChatCompletionsAdapter({
+      resolveConn: () => ({
+        baseURL,
+        apiKeyEnv: undefined,
+        requestTimeoutMs: 10_000,
+        streamIdleTimeoutMs: 30_000,
+        discoveryTimeoutMs: 5_000,
+        listingCacheMs: 10_000,
+        maxConcurrentPerModel: 1,
+        defaultContextWindow: 32_768,
+        retryPolicy: { maxAttempts: 1, initialDelayMs: 0, backoffMultiplier: 1, maxDelayMs: 0 },
+      }),
+      resolveApiKey: async () => 'lm-studio',
+      cache: largeCache,
+    })
+
+    // ~40k tokens: exceeds 32_768 defaultContextWindow, fits within 131_072 discovered contextWindow
+    const opts: GenerateOptions = {
+      provider: 'localforge',
+      model: 'qwen/qwen3-8b',
+      maxTokens: 1000,
+      messages: [{
+        role: 'user',
+        content: [{ type: 'text', text: 'hello world '.repeat(20_000) }],
+      }] as never,
+    }
+    const chunks: string[] = []
+    for await (const c of largeAdapter.stream(opts)) {
+      if (c.type === 'text-delta') chunks.push(c.text)
+    }
+    expect(chunks.join('')).toBe('mock reply')
   })
 })
