@@ -25,6 +25,8 @@ export interface LmStudioLoadedModel {
 
 export class ListingCache {
   private entry: { expiresAt: number; listing: LmStudioLoadedModel[] } | undefined
+  private inflight: Promise<LmStudioLoadedModel[]> | undefined
+  private generation = 0
   private hits = 0
   private misses = 0
 
@@ -39,18 +41,37 @@ export class ListingCache {
       this.hits++
       return this.entry.listing
     }
-    this.misses++
-    const fresh = await this.fetcher()
-    const ttl = this.ttlMs()
-    this.entry = {
-      expiresAt: ttl > 0 ? now + ttl : Number.POSITIVE_INFINITY,
-      listing: fresh,
+    if (this.inflight !== undefined) {
+      return this.inflight
     }
-    return fresh
+    this.misses++
+    const gen = this.generation
+    let pending!: Promise<LmStudioLoadedModel[]>
+    pending = (async () => {
+      try {
+        const fresh = await this.fetcher()
+        if (this.generation === gen) {
+          const ttl = this.ttlMs()
+          this.entry = {
+            expiresAt: ttl > 0 ? Date.now() + ttl : Number.POSITIVE_INFINITY,
+            listing: fresh,
+          }
+        }
+        return fresh
+      } finally {
+        if (this.inflight === pending) {
+          this.inflight = undefined
+        }
+      }
+    })()
+    this.inflight = pending
+    return pending
   }
 
   invalidate(): void {
     this.entry = undefined
+    this.inflight = undefined
+    this.generation++
   }
 
   stats(): { hits: number; misses: number; cached: boolean } {

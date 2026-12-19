@@ -71,7 +71,8 @@ async function probeCompat(
   apiKey: string,
   signal: AbortSignal,
 ): Promise<LmStudioLoadedModel[]> {
-  const url = `${baseURL.replace(/\/+$/, '')}/models`
+  const trimmed = baseURL.replace(/\/+$/, '')
+  const url = trimmed.endsWith('/v1') ? `${trimmed}/models` : `${trimmed}/v1/models`
   const r = await fetch(url, {
     method: 'GET',
     headers: { accept: 'application/json', authorization: `Bearer ${apiKey}` },

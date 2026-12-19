@@ -100,3 +100,35 @@ export function fitsContext(
   }
   return { inputTokens, fits: true }
 }
+
+/** Minimum output headroom preserved when clamping an oversized outputCap. */
+const DEFAULT_MIN_OUTPUT_TOKENS = 256
+
+/**
+ * Check whether input fits the context window and, when input leaves at least
+ * `minOutputTokens` (or `requestedOutputCap` if smaller), clamp `outputCap`
+ * to the remaining window instead of rejecting the request.
+ */
+export function fitAndClampContext(
+  options: GenerateOptions,
+  counter: TokenCounter,
+  contextWindow: number,
+  requestedOutputCap: number,
+  minOutputTokens: number = DEFAULT_MIN_OUTPUT_TOKENS,
+):
+  | { fits: true; inputTokens: number; effectiveOutputCap: number; clamped: boolean }
+  | { fits: false; inputTokens: number; wouldNeed: number } {
+  const inputTokens = estimateInputTokens(options, counter)
+  const available = contextWindow - inputTokens
+  const minRequired = Math.min(requestedOutputCap, minOutputTokens)
+  if (available < minRequired) {
+    return { fits: false, inputTokens, wouldNeed: inputTokens + requestedOutputCap }
+  }
+  const effectiveOutputCap = Math.min(requestedOutputCap, available)
+  return {
+    fits: true,
+    inputTokens,
+    effectiveOutputCap,
+    clamped: effectiveOutputCap < requestedOutputCap,
+  }
+}

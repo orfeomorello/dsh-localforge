@@ -44,7 +44,7 @@ import type { ListingCache, LmStudioLoadedModel } from '../discovery/cache.ts'
 import { ensureLoaded } from '../discovery/autoload.ts'
 import { Semaphore } from '../lifecycle/semaphore.ts'
 import { streamWithFallback } from '../lifecycle/fallback.ts'
-import { fitsContext } from '../lifecycle/token-estimator.ts'
+import { fitAndClampContext } from '../lifecycle/token-estimator.ts'
 import { counterFor } from '../lifecycle/tokenizer.ts'
 import { applyPreset, type PresetName } from '../config/presets.ts'
 import { modelSupportsVision } from '../config/model-capabilities.ts'
@@ -177,9 +177,9 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
       ?? 32_768
     const outputCap = options.maxTokens ?? override?.maxTokens ?? conn.defaultMaxTokens ?? 4_096
 
-    // -- 2. token pre-flight (real tokenizer)
+    // -- 2. token pre-flight (real tokenizer), clamping outputCap to remaining headroom
     const counter = counterFor('cl100k_base')
-    const preflight = fitsContext(options, counter, contextWindow, outputCap)
+    const preflight = fitAndClampContext(options, counter, contextWindow, outputCap)
     if (!preflight.fits) {
       metrics.errors.inc({ model: options.model, code: CONTEXT_WINDOW_EXCEEDED_CODE })
       throw new LlmError(
@@ -187,6 +187,10 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
         CONTEXT_WINDOW_EXCEEDED_CODE,
       )
     }
+    const effectiveOptions = preflight.clamped
+      ? { ...options, maxTokens: preflight.effectiveOutputCap }
+      : options
+    const effectiveOutputCap = preflight.effectiveOutputCap
 
     // -- 3. per-model concurrency limit
     const sem = this.semaphores.get(options.model) ??
@@ -217,9 +221,9 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
       } catch { /* cache probe failed; permissive default applies */ }
       const visionEnabled = modelSupportsVision(override, discovered)
       let body = await serializeAnthropicRequest(
-        options,
+        effectiveOptions,
         this.opts.resolveAttachments?.(),
-        outputCap,
+        effectiveOutputCap,
         {
           ...conn.documents,
           includeVisionImages: visionEnabled,

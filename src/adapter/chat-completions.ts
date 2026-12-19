@@ -38,7 +38,7 @@ import { ensureLoaded } from '../discovery/autoload.ts'
 import { Semaphore } from '../lifecycle/semaphore.ts'
 import { streamWithFallback } from '../lifecycle/fallback.ts'
 import { applyReasoningBudget } from '../lifecycle/reasoning.ts'
-import { fitsContext } from '../lifecycle/token-estimator.ts'
+import { fitAndClampContext } from '../lifecycle/token-estimator.ts'
 import { counterFor, createTokenizer } from '../lifecycle/tokenizer.ts'
 import { applyPreset, type PresetName } from '../config/presets.ts'
 import { modelSupportsVision } from '../config/model-capabilities.ts'
@@ -162,9 +162,9 @@ export class ChatCompletionsAdapter extends LlmAdapter {
       ?? 32_768
     const outputCap = options.maxTokens ?? override?.maxTokens ?? conn.defaultMaxTokens ?? 4_096
 
-    // -- 2. real token pre-flight (gpt-tokenizer)
+    // -- 2. real token pre-flight (gpt-tokenizer), clamping outputCap to remaining headroom
     const counter = createTokenizer(options.model).count
-    const preflight = fitsContext(options, counter, contextWindow, outputCap)
+    const preflight = fitAndClampContext(options, counter, contextWindow, outputCap)
     if (!preflight.fits) {
       metrics.errors.inc({ model: options.model, code: CONTEXT_WINDOW_EXCEEDED_CODE })
       throw new LlmError(
@@ -172,6 +172,9 @@ export class ChatCompletionsAdapter extends LlmAdapter {
         CONTEXT_WINDOW_EXCEEDED_CODE,
       )
     }
+    const effectiveOptions = preflight.clamped
+      ? { ...options, maxTokens: preflight.effectiveOutputCap }
+      : options
 
     // -- 3. per-model concurrency limit
     const sem = this.semaphores.get(options.model) ??
@@ -202,7 +205,7 @@ export class ChatCompletionsAdapter extends LlmAdapter {
       } catch { /* cache probe failed; permissive default applies */ }
       const visionEnabled = modelSupportsVision(override, discovered)
       const baseBody = await serializeRequest(
-        options,
+        effectiveOptions,
         this.opts.resolveAttachments?.(),
         {
           ...conn.documents,

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { estimateInputTokens, fitsContext } from '../../src/lifecycle/token-estimator.ts'
+import { estimateInputTokens, fitAndClampContext, fitsContext } from '../../src/lifecycle/token-estimator.ts'
 import { counterFor, createTokenizer } from '../../src/lifecycle/tokenizer.ts'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 
@@ -101,5 +101,51 @@ describe('createTokenizer', () => {
     const t = createTokenizer('m')
     expect(t.fits('hello world', 2)).toBe(true)
     expect(t.fits('hello world', 1)).toBe(false)
+  })
+  it('counts literal special-token strings without throwing', () => {
+    const specialText = 'const EOT = "<|endoftext|>"; // <|im_start|>assistant<|im_end|>'
+    const t = createTokenizer('qwen/qwen4')
+    expect(() => t.count(specialText)).not.toThrow()
+    expect(t.count(specialText)).toBeGreaterThan(5)
+    expect(() => t.fits(specialText, 1000)).not.toThrow()
+    expect(() => counter(specialText)).not.toThrow()
+    expect(counter(specialText)).toBeGreaterThan(5)
+    const n = estimateInputTokens(req({
+      messages: [{ role: 'user', content: [{ type: 'text', text: specialText }] }],
+    }), counter)
+    expect(n).toBeGreaterThan(5)
+  })
+})
+
+describe('fitAndClampContext', () => {
+  it('does not clamp when input + requestedOutputCap fits', () => {
+    const r = fitAndClampContext(req({ system: 'hello world' }), counter, 1000, 500)
+    expect(r.fits).toBe(true)
+    if (r.fits) {
+      expect(r.clamped).toBe(false)
+      expect(r.effectiveOutputCap).toBe(500)
+    }
+  })
+
+  it('clamps oversized outputCap when input leaves >= 256 tokens', () => {
+    const mediumReq = req({
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hello world '.repeat(2000) }] }],
+    })
+    const r = fitAndClampContext(mediumReq, counter, 32_768, 65_536)
+    expect(r.fits).toBe(true)
+    if (r.fits) {
+      expect(r.clamped).toBe(true)
+      expect(r.effectiveOutputCap).toBe(32_768 - r.inputTokens)
+      expect(r.effectiveOutputCap).toBeGreaterThan(256)
+    }
+  })
+
+  it('reports overflow when remaining headroom is below 256 tokens', () => {
+    const bigReq = req({
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hello world '.repeat(480) }] }],
+    })
+    const input = estimateInputTokens(bigReq, counter)
+    const r = fitAndClampContext(bigReq, counter, input + 100, 4096)
+    expect(r.fits).toBe(false)
   })
 })

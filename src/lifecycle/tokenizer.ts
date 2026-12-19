@@ -19,8 +19,14 @@
 import {
   encode,
   decode,
-  isWithinTokenLimit,
 } from 'gpt-tokenizer'
+
+/**
+ * Treat literal control-token strings (e.g. `<|endoftext|>`, `<|im_start|>`)
+ * in user messages or source files as ordinary text rather than throwing
+ * `Disallowed special token found`.
+ */
+const SAFE_ENCODE_OPTIONS = { disallowedSpecial: new Set<string>() } as const
 
 /** The encodings `gpt-tokenizer` ships. */
 export type SupportedEncoding =
@@ -101,11 +107,11 @@ export function createTokenizer(
   const enc = getEncoder(encoding)
   return {
     encoding,
-    count(text) { return enc(text).length },
-    countMany(texts) { return texts.map(t => enc(t).length) },
-    encode(text) { return enc(text) },
+    count(text) { return enc(text, SAFE_ENCODE_OPTIONS).length },
+    countMany(texts) { return texts.map(t => enc(t, SAFE_ENCODE_OPTIONS).length) },
+    encode(text) { return enc(text, SAFE_ENCODE_OPTIONS) },
     decode(tokens) { return decode(tokens as number[]) },
-    fits(text, limit) { return isWithinTokenLimit(text, limit) !== false },
+    fits(text, limit) { return enc(text, SAFE_ENCODE_OPTIONS).length <= limit },
   }
 }
 
@@ -120,7 +126,7 @@ export type TokenCounter = (text: string) => number
  */
 export function counterFor(encoding: SupportedEncoding): TokenCounter {
   const enc = getEncoder(encoding)
-  return (text: string) => enc(text).length
+  return (text: string) => enc(text, SAFE_ENCODE_OPTIONS).length
 }
 
 /** Expose the heuristic for tests and consumers. */
