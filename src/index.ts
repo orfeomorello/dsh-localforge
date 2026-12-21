@@ -25,8 +25,14 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import { ConfigSchema } from './config/schema.ts'
-import type { Config, DocumentsConfig } from './config/schema.ts'
+import {
+  ConfigSchema,
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  type Config,
+  type DocumentsConfig,
+  type ReasoningStyle,
+} from './config/schema.ts'
 import type { ResolvedConnection } from './config/resolve.ts'
 import { ListingCache } from './discovery/cache.ts'
 import { fetchListing } from './discovery/fetcher.ts'
@@ -62,6 +68,8 @@ export interface ApplyConfig {
     vision?: boolean
     preset?: 'code' | 'chat' | 'creative' | 'precise'
     reasoningBudget?: number
+    reasoningStyle?: ReasoningStyle
+    enableThinking?: boolean
     fallback?: readonly string[]
   }>
   tokenizer?: { encoding?: 'o200k_base' | 'cl100k_base' | 'p50k_base' | 'p50k_edit' | 'r50k_base' }
@@ -98,8 +106,8 @@ export function apply(ctx: Context, rawConfig: ApplyConfig): void {
       listingCacheMs: c.listingCacheMs,
       maxConcurrentPerModel: c.maxConcurrentPerModel,
       retryPolicy: c.retryPolicy,
-      defaultContextWindow: cfg.defaultContextWindow ?? 32_768,
-      defaultMaxTokens: cfg.defaultMaxTokens ?? 4_096,
+      defaultContextWindow: cfg.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW,
+      defaultMaxTokens: cfg.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
       documents: cfg.documents,
     }
   }
@@ -137,22 +145,19 @@ export function apply(ctx: Context, rawConfig: ApplyConfig): void {
     () => resolveConnFor('anthropic').listingCacheMs,
   )
 
-  // 5. model overrides (shared between adapters)
-  const modelOverrides = initial.models
-
-  // 6. adapters
+  // 5. adapters (reading current().models dynamically for hot-reload)
   const ccAdapter = new ChatCompletionsAdapter({
     resolveConn: () => resolveConnFor('openai'),
     resolveApiKey,
     cache: openaiCache,
-    modelOverrides,
+    resolveModelOverrides: () => current().models,
     resolveAttachments: () => ctx.get('attachments'),
   })
   const anthAdapter = new AnthropicMessagesAdapter({
     resolveConn: () => resolveConnFor('anthropic'),
     resolveApiKey,
     cache: anthropicCache,
-    modelOverrides,
+    resolveModelOverrides: () => current().models,
     resolveAttachments: () => ctx.get('attachments'),
   })
 
@@ -195,6 +200,7 @@ export function apply(ctx: Context, rawConfig: ApplyConfig): void {
       return models.map(m => ({
         id: m.id,
         ...m.contextWindow === undefined ? {} : { contextWindow: m.contextWindow },
+        ...m.maxTokens === undefined ? {} : { maxTokens: m.maxTokens },
       }))
     } catch (err) {
       updateProviderError(err instanceof Error ? err.message : String(err))
@@ -211,6 +217,7 @@ export function apply(ctx: Context, rawConfig: ApplyConfig): void {
       return models.map(m => ({
         id: m.id,
         ...m.contextWindow === undefined ? {} : { contextWindow: m.contextWindow },
+        ...m.maxTokens === undefined ? {} : { maxTokens: m.maxTokens },
       }))
     } catch (err) {
       updateProviderError(err instanceof Error ? err.message : String(err))
@@ -302,7 +309,19 @@ export { fetchListing } from './discovery/fetcher.ts'
 export { ensureLoaded } from './discovery/autoload.ts'
 export { Semaphore } from './lifecycle/semaphore.ts'
 export { streamWithFallback } from './lifecycle/fallback.ts'
-export { applyReasoningBudget, supportsReasoningEffort } from './lifecycle/reasoning.ts'
+export {
+  applyReasoningBudget,
+  supportsReasoningEffort,
+  supportsThinkBudget,
+  isThinkingCapableModel,
+  effortToBudget,
+  MODEL_REASONING_INFO,
+} from './lifecycle/reasoning.ts'
+export {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  type ReasoningStyle,
+} from './config/schema.ts'
 export {
   estimateInputTokens,
   fitsContext,

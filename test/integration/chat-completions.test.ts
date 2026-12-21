@@ -43,6 +43,13 @@ describe('ChatCompletionsAdapter (integration)', () => {
           loaded_context_length: 32_768,
           max_context_length: 32_768,
         },
+        {
+          id: 'gemma-4-26b-a4b-ternary-ov',
+          type: 'vlm',
+          state: 'loaded',
+          loaded_context_length: 262_144,
+          max_context_length: 262_144,
+        },
       ],
     })
     const serverUrl = await mock.listen()
@@ -79,7 +86,7 @@ describe('ChatCompletionsAdapter (integration)', () => {
 
   it('lists models from the native endpoint', async () => {
     const models = await adapter.listModels('localforge')
-    expect(models.length).toBe(2)
+    expect(models.length).toBe(3)
     expect(models[0]?.id).toBe('qwen/qwen3-8b')
   })
 
@@ -197,5 +204,79 @@ describe('ChatCompletionsAdapter (integration)', () => {
       if (c.type === 'text-delta') chunks.push(c.text)
     }
     expect(chunks.join('')).toBe('mock reply')
+  })
+
+  it('defaults defaultMaxTokens to 16384 and exposes reasoning info for thinking models', async () => {
+    const qwen = await adapter.resolveModel('localforge', 'qwen/qwen3-8b')
+    expect(qwen.defaultMaxTokens).toBe(16_384)
+    expect(qwen.reasoning?.efforts.map(e => e.id)).toEqual(['none', 'low', 'medium', 'high'])
+
+    const gemma = await adapter.resolveModel('localforge', 'gemma-4-26b-a4b-ternary-ov')
+    expect(gemma.context?.contextWindow).toBe(262_144)
+    expect(gemma.defaultMaxTokens).toBe(16_384)
+    expect(gemma.reasoning?.efforts.length).toBe(4)
+
+    const llama = await adapter.resolveModel('localforge', 'meta/llama-3.1-8b')
+    expect(llama.reasoning).toBeUndefined()
+  })
+
+  it('hot-reloads model overrides via resolveModelOverrides and sends think_budget for gemma-4', async () => {
+    let overrides: Array<{
+      id: string
+      contextWindow?: number
+      maxTokens?: number
+      reasoningBudget?: number
+    }> = [{ id: 'gemma-4-26b-a4b-ternary-ov', contextWindow: 131_072, maxTokens: 8_192, reasoningBudget: 2_048 }]
+
+    const hotAdapter = new ChatCompletionsAdapter({
+      resolveConn: () => ({
+        baseURL,
+        apiKeyEnv: undefined,
+        requestTimeoutMs: 10_000,
+        streamIdleTimeoutMs: 30_000,
+        discoveryTimeoutMs: 5_000,
+        listingCacheMs: 100,
+        maxConcurrentPerModel: 1,
+        retryPolicy: { maxAttempts: 1, initialDelayMs: 0, backoffMultiplier: 1, maxDelayMs: 0 },
+      }),
+      resolveApiKey: async () => 'lm-studio',
+      cache: new ListingCache(() => fetchListing(baseURL, 'lm-studio', 5_000), () => 100),
+      resolveModelOverrides: () => overrides,
+    })
+
+    const resolved1 = await hotAdapter.resolveModel('localforge', 'gemma-4-26b-a4b-ternary-ov')
+    expect(resolved1.context?.contextWindow).toBe(131_072)
+    expect(resolved1.defaultMaxTokens).toBe(8_192)
+
+    overrides = [{ id: 'gemma-4-26b-a4b-ternary-ov', contextWindow: 262_144, maxTokens: 24_576, reasoningBudget: 4_096 }]
+    const resolved2 = await hotAdapter.resolveModel('localforge', 'gemma-4-26b-a4b-ternary-ov')
+    expect(resolved2.context?.contextWindow).toBe(262_144)
+    expect(resolved2.defaultMaxTokens).toBe(24_576)
+
+    const opts: GenerateOptions = {
+      provider: 'localforge',
+      model: 'gemma-4-26b-a4b-ternary-ov',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] as never,
+    }
+    for await (const _c of hotAdapter.stream(opts)) { /* drain */ }
+
+    const body = mock.lastRequestBody as {
+      max_tokens?: number
+      think_budget?: number
+      messages: Array<{ role: string }>
+    }
+    expect(body.max_tokens).toBe(24_576)
+    expect(body.think_budget).toBe(4_096)
+    expect(body.messages.every(m => m.role !== 'system')).toBe(true)
+
+    const disableOpts: GenerateOptions = {
+      provider: 'localforge',
+      model: 'gemma-4-26b-a4b-ternary-ov',
+      reasoningEffort: 'none' as never,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] as never,
+    }
+    for await (const _c of hotAdapter.stream(disableOpts)) { /* drain */ }
+    const body2 = mock.lastRequestBody as { enable_thinking?: boolean }
+    expect(body2.enable_thinking).toBe(false)
   })
 })

@@ -67,7 +67,9 @@ export interface WireRequest {
   presence_penalty?: number
   max_tokens?: number
   stop?: string | string[]
-  reasoning_effort?: 'low' | 'medium' | 'high'
+  reasoning_effort?: 'low' | 'medium' | 'high' | 'none'
+  think_budget?: number
+  enable_thinking?: boolean
 }
 
 /** Reasoning deltas emitted by some models alongside text. */

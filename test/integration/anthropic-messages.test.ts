@@ -126,4 +126,48 @@ describe('AnthropicMessagesAdapter (integration)', () => {
     }
     expect(out.join('')).toBe('mock anthropic')
   })
+
+  it('hot-reloads model overrides and maps reasoningEffort to Anthropic thinking', async () => {
+    let overrides: Array<{ id: string; maxTokens?: number }> = [
+      { id: 'qwen/qwen3-8b', maxTokens: 12_288 },
+    ]
+    const hotAdapter = new AnthropicMessagesAdapter({
+      resolveConn: () => ({
+        baseURL,
+        apiKeyEnv: undefined,
+        requestTimeoutMs: 10_000,
+        streamIdleTimeoutMs: 30_000,
+        discoveryTimeoutMs: 5_000,
+        listingCacheMs: 100,
+        maxConcurrentPerModel: 1,
+        retryPolicy: { maxAttempts: 1, initialDelayMs: 0, backoffMultiplier: 1, maxDelayMs: 0 },
+      }),
+      resolveApiKey: async () => 'lm-studio',
+      cache: new ListingCache(() => fetchListing(baseURL, 'lm-studio', 5_000), () => 100),
+      resolveModelOverrides: () => overrides,
+    })
+
+    const r1 = await hotAdapter.resolveModel('localforge-anthropic', 'qwen/qwen3-8b')
+    expect(r1.defaultMaxTokens).toBe(12_288)
+    expect(r1.reasoning?.efforts.length).toBe(4)
+
+    overrides = [{ id: 'qwen/qwen3-8b', maxTokens: 20_480 }]
+    const r2 = await hotAdapter.resolveModel('localforge-anthropic', 'qwen/qwen3-8b')
+    expect(r2.defaultMaxTokens).toBe(20_480)
+
+    const opts: GenerateOptions = {
+      provider: 'localforge-anthropic',
+      model: 'qwen/qwen3-8b',
+      reasoningEffort: 'low' as never,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] as never,
+    }
+    for await (const _c of hotAdapter.stream(opts)) { /* drain */ }
+
+    const body = mock.lastRequestBody as {
+      max_tokens?: number
+      thinking?: { type: string; budget_tokens: number }
+    }
+    expect(body.max_tokens).toBe(20_480)
+    expect(body.thinking).toEqual({ type: 'enabled', budget_tokens: 1024 })
+  })
 })

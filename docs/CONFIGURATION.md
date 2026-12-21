@@ -2,8 +2,9 @@
 
 The full reference for the `llm-localforge` settings section. Every
 field is optional; defaults are shown. Place this section in
-`~/.dsh/settings.yaml` or write it through the **Settings → Models**
-page in the web UI.
+`~/.dsh/settings.yaml` (or in your profile's `cordis.patch.yml` under
+`- id: llm-localforge` / `config:`), or write it through the
+**Settings → Models** page in the web UI.
 
 ## Minimal example
 
@@ -39,7 +40,7 @@ llm-localforge:
   tokenizer:
     encoding: cl100k_base
   defaultContextWindow: 32768
-  defaultMaxTokens: 4096
+  defaultMaxTokens: 16384
   models:
     - id: qwen/qwen3-8b
       name: Qwen3 8B
@@ -85,6 +86,8 @@ Both objects share the same shape. The OpenAI route uses
 
 ### `tokenizer`
 
+### `defaultContextWindow` and `defaultMaxTokens`
+
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
 | `encoding` | enum | (heuristic) | One of `o200k_base`, `cl100k_base`, `p50k_base`, `p50k_edit`, `r50k_base`. The default is picked from the model id: GPT-4o / o-series → `o200k_base`; everything else → `cl100k_base`. |
@@ -94,15 +97,8 @@ The encoding is bound once per adapter instance via
 pure JS, no native bindings). It powers the pre-flight context-overflow
 guard and the Prometheus token counter.
 
-### `defaultContextWindow`
-
-Default context capacity used when no per-model override states one and
-the listing doesn't disclose one. Default `32768`.
-
-### `defaultMaxTokens`
-
-Default per-request output cap when the per-model override doesn't set
-one and the request doesn't override it. Default `4096`.
+| `defaultContextWindow` | int | `32768` | Default context capacity when no override or server listing supplies one. |
+| `defaultMaxTokens` | int | `16384` | Default per-request output cap when no override, server listing, or request option supplies one. |
 
 ### `models[]`
 
@@ -119,7 +115,9 @@ exactly what LM Studio reports (typically `owner/name`, e.g.
 | `maxTokens` | int | Default output cap for this model. |
 | `vision` | bool | Override the server's vision capability hint. Also controls whether image blocks are attached to the wire request; when omitted, the capability discovered from LM Studio (`type: 'llm'` / `'vlm'`) decides. |
 | `preset` | enum | `code`, `chat`, `creative`, `precise`. |
-| `reasoningBudget` | int | Max reasoning tokens before the final answer. OpenAI route: budget to `reasoning_effort` (Qwen3/GPT-OSS/DeepSeek-R1) or system reminder. Anthropic route: `thinking.budget_tokens`, clamped at 64 000. |
+| `reasoningBudget` | int | Max reasoning tokens before the final answer. OpenAI route: mapped to `reasoning_effort` (Qwen3/GPT-OSS/DeepSeek-R1/QwQ/o-series), `think_budget` (Gemma 4), or system reminder. Anthropic route: `thinking.budget_tokens`, clamped at 64 000. |
+| `reasoningStyle` | enum | Optional override for how `reasoningBudget` / `reasoningEffort` is sent on the OpenAI route: `auto` (default), `effort`, `think_budget`, `prompt`, or `none`. |
+| `enableThinking` | bool | Explicitly enable (`true`) or disable (`false`) thinking on servers that accept `enable_thinking` (such as Gemma 4). |
 | `fallback` | string[] | Alternative model ids to try on recoverable errors. |
 
 ### `documents` (Automatic PDF, OCR & Local Image Vision Expansion)
@@ -129,6 +127,8 @@ DeepSeek Harness converts attached files (such as `.pdf` documents) into read-on
 LocalForge automatically intercepts attached `dsh` file handles as well as local `.pdf`, `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif` file or directory paths referenced in prompts/tool outputs:
 - For **PDFs**, LocalForge extracts both selectable text per page and embedded/scanned page images (for Vision OCR on scanned documents).
 - For **images**, LocalForge reads the image from disk and attaches it as a base64 Vision block (`image_url` on OpenAI route, `image` on Anthropic route) whenever the model supports vision: LM Studio's discovered capability, or the per-model `vision` override. Text-only models receive the extracted text only.
+
+### `defaultContextWindow` and `defaultMaxTokens`
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
@@ -149,12 +149,16 @@ When `documents.enabled` is `true` and the harness tools service is mounted, Loc
 
 ### `metrics`
 
+### `defaultContextWindow` and `defaultMaxTokens`
+
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|
 | `enabled` | bool | `true` | Expose `/metrics` on the harness HTTP server. |
 | `prefix` | string | `dsh_localforge` | Metric name prefix. Sanitized to `[a-zA-Z0-9_]`. |
 
 ### `healthCheck`
+
+### `defaultContextWindow` and `defaultMaxTokens`
 
 | Field | Type | Default | Notes |
 |-------|------|---------|-------|

@@ -116,18 +116,8 @@ async function readBounded(r: Response, url: string, signal: AbortSignal): Promi
 function readNativeRows(rows: readonly unknown[]): LmStudioLoadedModel[] {
   const out: LmStudioLoadedModel[] = []
   for (const raw of rows) {
-    const e = raw as { id?: unknown; state?: unknown; loaded_context_length?: unknown; max_context_length?: unknown; type?: unknown } | null
-    if (typeof e?.id !== 'string' || e.id.length === 0) continue
-    const loaded = e.state === 'loaded' ? positiveInt(e.loaded_context_length) : undefined
-    const max = positiveInt(e.max_context_length)
-    const contextWindow = loaded ?? max
-    const vision = e.type === 'vlm' ? true : e.type === 'llm' ? false : undefined
-    out.push({
-      id: e.id,
-      ...contextWindow === undefined ? {} : { contextWindow },
-      ...e.state === 'loaded' || e.state === 'not-loaded' ? { state: e.state } : {},
-      ...vision === undefined ? {} : { vision },
-    })
+    const row = readModelMetadata(raw)
+    if (row !== undefined) out.push(row)
   }
   return out
 }
@@ -135,11 +125,85 @@ function readNativeRows(rows: readonly unknown[]): LmStudioLoadedModel[] {
 function readCompatRows(rows: readonly unknown[]): LmStudioLoadedModel[] {
   const out: LmStudioLoadedModel[] = []
   for (const raw of rows) {
-    const e = raw as { id?: unknown } | null
-    if (typeof e?.id !== 'string' || e.id.length === 0) continue
-    out.push({ id: e.id })
+    const row = readModelMetadata(raw)
+    if (row !== undefined) out.push(row)
   }
   return out
+}
+
+function readModelMetadata(raw: unknown): LmStudioLoadedModel | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const e = raw as Record<string, unknown>
+  if (typeof e.id !== 'string' || e.id.length === 0) return undefined
+  const name = readName(e)
+  const contextWindow = readContextWindow(e)
+  const maxTokens = readMaxTokens(e)
+  const state = readState(e)
+  const vision = readVision(e)
+  return {
+    id: e.id,
+    ...name === undefined ? {} : { name },
+    ...contextWindow === undefined ? {} : { contextWindow },
+    ...maxTokens === undefined ? {} : { maxTokens },
+    ...state === undefined ? {} : { state },
+    ...vision === undefined ? {} : { vision },
+  }
+}
+
+function readName(e: Record<string, unknown>): string | undefined {
+  const candidates = [e.display_name, e.name]
+  for (const c of candidates) {
+    if (typeof c === 'string' && c.trim().length > 0) return c
+  }
+  return undefined
+}
+
+function readContextWindow(e: Record<string, unknown>): number | undefined {
+  const loaded = e.state === 'loaded' ? positiveInt(e.loaded_context_length) : undefined
+  if (loaded !== undefined) return loaded
+  const meta = typeof e.meta === 'object' && e.meta !== null
+    ? (e.meta as Record<string, unknown>)
+    : undefined
+  const candidates = [
+    e.max_context_length,
+    e.context_length,
+    e.max_model_len,
+    e.context_window,
+    e.n_ctx,
+    meta?.n_ctx_train,
+  ]
+  for (const c of candidates) {
+    const v = positiveInt(c)
+    if (v !== undefined) return v
+  }
+  return undefined
+}
+
+function readMaxTokens(e: Record<string, unknown>): number | undefined {
+  const candidates = [e.max_output_tokens, e.max_completion_tokens, e.max_tokens]
+  for (const c of candidates) {
+    const v = positiveInt(c)
+    if (v !== undefined) return v
+  }
+  return undefined
+}
+
+function readState(e: Record<string, unknown>): 'loaded' | 'not-loaded' | undefined {
+  return e.state === 'loaded' || e.state === 'not-loaded' ? e.state : undefined
+}
+
+function readVision(e: Record<string, unknown>): boolean | undefined {
+  if (typeof e.vision === 'boolean') return e.vision
+  if (e.type === 'vlm') return true
+  if (e.type === 'llm') return false
+  if (typeof e.capabilities === 'object' && e.capabilities !== null) {
+    const cap = (e.capabilities as Record<string, unknown>).vision
+    if (typeof cap === 'boolean') return cap
+  }
+  for (const field of [e.input_modalities, e.modalities]) {
+    if (Array.isArray(field) && field.includes('image')) return true
+  }
+  return undefined
 }
 
 function positiveInt(v: unknown): number | undefined {

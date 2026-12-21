@@ -16,6 +16,13 @@ const PRESET = z.union([
   z.const('creative'),
   z.const('precise'),
 ])
+const REASONING_STYLE = z.union([
+  z.const('auto'),
+  z.const('effort'),
+  z.const('think_budget'),
+  z.const('prompt'),
+  z.const('none'),
+])
 const ENCODING = z.union([
   z.const('o200k_base'),
   z.const('cl100k_base'),
@@ -23,6 +30,10 @@ const ENCODING = z.union([
   z.const('p50k_edit'),
   z.const('r50k_base'),
 ])
+
+export const DEFAULT_CONTEXT_WINDOW = 32_768
+export const DEFAULT_MAX_TOKENS = 16_384
+export type ReasoningStyle = 'auto' | 'effort' | 'think_budget' | 'prompt' | 'none'
 
 const Connection = z.object({
   baseURL: z.string().default('http://localhost:1234/v1'),
@@ -56,6 +67,8 @@ const ModelOverride = z.object({
   vision: z.boolean(),
   preset: PRESET,
   reasoningBudget: z.number().min(0),
+  reasoningStyle: REASONING_STYLE,
+  enableThinking: z.boolean(),
   fallback: z.array(z.string()).default([]),
 })
 
@@ -80,8 +93,8 @@ const Documents = z.object({
 export const ConfigSchema = z.object({
   defaultConnection: Connection.default({} as never),
   anthropicConnection: AnthropicConnection.default({} as never),
-  defaultContextWindow: z.number().min(1).default(32_768),
-  defaultMaxTokens: z.number().min(1).default(4_096),
+  defaultContextWindow: z.number().min(1).default(DEFAULT_CONTEXT_WINDOW),
+  defaultMaxTokens: z.number().min(1).default(DEFAULT_MAX_TOKENS),
   models: z.array(ModelOverride).default([]),
   /** Tokenizer settings. */
   tokenizer: Tokenizer.default({} as never),

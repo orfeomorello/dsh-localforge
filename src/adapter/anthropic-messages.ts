@@ -44,9 +44,19 @@ import type { ListingCache, LmStudioLoadedModel } from '../discovery/cache.ts'
 import { ensureLoaded } from '../discovery/autoload.ts'
 import { Semaphore } from '../lifecycle/semaphore.ts'
 import { streamWithFallback } from '../lifecycle/fallback.ts'
+import {
+  MODEL_REASONING_INFO,
+  effortToBudget,
+  isThinkingCapableModel,
+} from '../lifecycle/reasoning.ts'
 import { fitAndClampContext } from '../lifecycle/token-estimator.ts'
 import { counterFor } from '../lifecycle/tokenizer.ts'
 import { applyPreset, type PresetName } from '../config/presets.ts'
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  type ReasoningStyle,
+} from '../config/schema.ts'
 import { modelSupportsVision } from '../config/model-capabilities.ts'
 import type { ResolvedConnection } from '../config/resolve.ts'
 import { serializeAnthropicRequest } from '../streaming/anthropic-serialize.ts'
@@ -61,21 +71,26 @@ const ANTHROPIC_VERSION = '2023-06-01'
 /** Anthropic's `thinking` budget can be at most 64000 tokens. */
 const MAX_THINKING_BUDGET = 64_000
 
+export interface AnthropicModelOverride {
+  id: string
+  name?: string
+  description?: string
+  contextWindow?: number
+  maxTokens?: number
+  vision?: boolean
+  preset?: PresetName
+  reasoningBudget?: number
+  reasoningStyle?: ReasoningStyle
+  enableThinking?: boolean
+  fallback?: readonly string[]
+}
+
 export interface AnthropicMessagesAdapterOptions {
   resolveConn: () => ResolvedConnection
   resolveApiKey: (c: ResolvedConnection) => Promise<string>
   cache: ListingCache
-  modelOverrides?: ReadonlyArray<{
-    id: string
-    name?: string
-    description?: string
-    contextWindow?: number
-    maxTokens?: number
-    vision?: boolean
-    preset?: PresetName
-    reasoningBudget?: number
-    fallback?: readonly string[]
-  }>
+  modelOverrides?: ReadonlyArray<AnthropicModelOverride>
+  resolveModelOverrides?: () => ReadonlyArray<AnthropicModelOverride>
   resolveAttachments?: () => AttachmentStore | undefined
 }
 
@@ -94,6 +109,10 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
     super()
   }
 
+  private getModelOverrides(): ReadonlyArray<AnthropicModelOverride> {
+    return this.opts.resolveModelOverrides?.() ?? this.opts.modelOverrides ?? []
+  }
+
   override providerInfo(provider: string): LlmProviderInfo {
     return { id: provider, name: 'LocalForge (Anthropic)' }
   }
@@ -104,16 +123,16 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     const models = await this.opts.cache.get()
-    const overrides = this.opts.modelOverrides ?? []
+    const overrides = this.getModelOverrides()
     const byId = new Map(overrides.map(o => [o.id, o]))
     return models.map((m: LmStudioLoadedModel) => {
       const o = byId.get(m.id)
       const contextWindow = o?.contextWindow ?? m.contextWindow
-      const defaultMaxTokens = o?.maxTokens
+      const defaultMaxTokens = o?.maxTokens ?? m.maxTokens
       return {
         provider,
         id: m.id,
-        name: o?.name ?? m.id,
+        name: o?.name ?? m.name ?? m.id,
         ...o?.description !== undefined ? { description: o.description } : {},
         ...contextWindow !== undefined ? { context: { contextWindow } } : {},
         ...defaultMaxTokens !== undefined ? { defaultMaxTokens } : {},
@@ -130,7 +149,7 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
     _signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
     const conn = this.opts.resolveConn()
-    const overrides = this.opts.modelOverrides ?? []
+    const overrides = this.getModelOverrides()
     const override = overrides.find(o => o.id === model)
     let discovered: LmStudioLoadedModel | undefined
     try {
@@ -141,17 +160,25 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
     const contextWindow = override?.contextWindow
       ?? discovered?.contextWindow
       ?? conn.defaultContextWindow
-      ?? 32_768
+      ?? DEFAULT_CONTEXT_WINDOW
     const defaultMaxTokens = override?.maxTokens
+      ?? discovered?.maxTokens
       ?? conn.defaultMaxTokens
-      ?? 4_096
+      ?? DEFAULT_MAX_TOKENS
+    const exposeReasoning = override?.reasoningStyle !== 'none' && (
+      isThinkingCapableModel(model)
+      || override?.reasoningBudget !== undefined
+      || override?.reasoningStyle !== undefined
+      || override?.enableThinking !== undefined
+    )
     return {
       provider,
       id: model,
-      name: override?.name ?? model,
+      name: override?.name ?? discovered?.name ?? model,
       ...override?.description !== undefined ? { description: override.description } : {},
       context: { contextWindow },
       defaultMaxTokens,
+      ...exposeReasoning ? { reasoning: MODEL_REASONING_INFO } : {},
       inputModalities: modelSupportsVision(override, discovered)
         ? (['text', 'image'] as const)
         : (['text'] as const),
@@ -161,7 +188,7 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const conn = this.normalizeConn(this.opts.resolveConn())
     const key = await this.opts.resolveApiKey(conn)
-    const overrides = this.opts.modelOverrides ?? []
+    const overrides = this.getModelOverrides()
     const override = overrides.find(o => o.id === options.model)
 
     // -- 1. resolve context window and output cap
@@ -174,8 +201,12 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
     const contextWindow = override?.contextWindow
       ?? discovered?.contextWindow
       ?? conn.defaultContextWindow
-      ?? 32_768
-    const outputCap = options.maxTokens ?? override?.maxTokens ?? conn.defaultMaxTokens ?? 4_096
+      ?? DEFAULT_CONTEXT_WINDOW
+    const outputCap = options.maxTokens
+      ?? override?.maxTokens
+      ?? discovered?.maxTokens
+      ?? conn.defaultMaxTokens
+      ?? DEFAULT_MAX_TOKENS
 
     // -- 2. token pre-flight (real tokenizer), clamping outputCap to remaining headroom
     const counter = counterFor('cl100k_base')
@@ -215,11 +246,13 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
       // -- 5. build the wire request
       // Discovery is best-effort: when the native listing is unavailable,
       // keep the historical permissive default (images allowed).
-      let discovered: LmStudioLoadedModel | undefined
-      try {
-        discovered = (await this.opts.cache.get()).find(m => m.id === options.model)
-      } catch { /* cache probe failed; permissive default applies */ }
-      const visionEnabled = modelSupportsVision(override, discovered)
+      let postLoadDiscovered = discovered
+      if (postLoadDiscovered?.state !== 'loaded') {
+        try {
+          postLoadDiscovered = (await this.opts.cache.get()).find(m => m.id === options.model)
+        } catch { /* cache probe failed; permissive default applies */ }
+      }
+      const visionEnabled = modelSupportsVision(override, postLoadDiscovered)
       let body = await serializeAnthropicRequest(
         effectiveOptions,
         this.opts.resolveAttachments?.(),
@@ -229,7 +262,12 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
           includeVisionImages: visionEnabled,
         },
       )
-      body = this.applyReasoning(body, override?.reasoningBudget)
+      body = this.applyReasoning(
+        body,
+        override?.reasoningBudget,
+        override?.enableThinking,
+        options.reasoningEffort,
+      )
       body = this.applyPresetFields(body, override?.preset)
 
       // -- 6. fallback chain
@@ -264,9 +302,18 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
    * budget exceeds `MAX_THINKING_BUDGET`, clamp it. If the model has
    * not opted into thinking, the field is omitted.
    */
-  private applyReasoning(body: AnthropicRequest, budget: number | undefined): AnthropicRequest {
-    if (budget === undefined || budget <= 0) return body
-    const clamped = Math.min(budget, MAX_THINKING_BUDGET)
+  private applyReasoning(
+    body: AnthropicRequest,
+    budget: number | undefined,
+    enableThinking?: boolean,
+    reasoningEffort?: string,
+  ): AnthropicRequest {
+    if (enableThinking === false) return body
+    const effortBudget = effortToBudget(reasoningEffort)
+    if (effortBudget === 0) return body
+    const effectiveBudget = budget !== undefined && budget > 0 ? budget : effortBudget
+    if (effectiveBudget === undefined || effectiveBudget <= 0) return body
+    const clamped = Math.min(effectiveBudget, MAX_THINKING_BUDGET)
     return { ...body, thinking: { type: 'enabled', budget_tokens: clamped } }
   }
 

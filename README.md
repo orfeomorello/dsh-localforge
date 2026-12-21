@@ -88,7 +88,7 @@ expose the underlying module-resolution error.
 
 ## Quick start
 
-Minimal `~/.dsh/settings.yaml` section:
+Minimal `~/.dsh/settings.yaml` (or profile `cordis.patch.yml` under `- id: llm-localforge` / `config:`) section:
 
 ```yaml
 llm-localforge:

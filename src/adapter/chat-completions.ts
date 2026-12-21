@@ -37,33 +37,49 @@ import type { ListingCache, LmStudioLoadedModel } from '../discovery/cache.ts'
 import { ensureLoaded } from '../discovery/autoload.ts'
 import { Semaphore } from '../lifecycle/semaphore.ts'
 import { streamWithFallback } from '../lifecycle/fallback.ts'
-import { applyReasoningBudget } from '../lifecycle/reasoning.ts'
+import {
+  MODEL_REASONING_INFO,
+  applyReasoningBudget,
+  isThinkingCapableModel,
+  type ReasoningControlOptions,
+} from '../lifecycle/reasoning.ts'
 import { fitAndClampContext } from '../lifecycle/token-estimator.ts'
 import { counterFor, createTokenizer } from '../lifecycle/tokenizer.ts'
 import { applyPreset, type PresetName } from '../config/presets.ts'
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  type ReasoningStyle,
+} from '../config/schema.ts'
 import { modelSupportsVision } from '../config/model-capabilities.ts'
 import type { ResolvedConnection } from '../config/resolve.ts'
 import { serializeRequest } from '../streaming/serialize.ts'
 import { parseSse } from '../streaming/sse.ts'
 import { translate } from '../streaming/translate.ts'
+import { logger } from '../observability/log.ts'
 import { metrics } from '../observability/metrics.ts'
 import type { WireRequest } from '../types/wire.ts'
+
+export interface ChatModelOverride {
+  id: string
+  name?: string
+  description?: string
+  contextWindow?: number
+  maxTokens?: number
+  vision?: boolean
+  preset?: PresetName
+  reasoningBudget?: number
+  reasoningStyle?: ReasoningStyle
+  enableThinking?: boolean
+  fallback?: readonly string[]
+}
 
 export interface ChatCompletionsAdapterOptions {
   resolveConn: () => ResolvedConnection
   resolveApiKey: (c: ResolvedConnection) => Promise<string>
   cache: ListingCache
-  modelOverrides?: ReadonlyArray<{
-    id: string
-    name?: string
-    description?: string
-    contextWindow?: number
-    maxTokens?: number
-    vision?: boolean
-    preset?: PresetName
-    reasoningBudget?: number
-    fallback?: readonly string[]
-  }>
+  modelOverrides?: ReadonlyArray<ChatModelOverride>
+  resolveModelOverrides?: () => ReadonlyArray<ChatModelOverride>
   resolveAttachments?: () => AttachmentStore | undefined
 }
 
@@ -79,6 +95,10 @@ export class ChatCompletionsAdapter extends LlmAdapter {
     super()
   }
 
+  private getModelOverrides(): ReadonlyArray<ChatModelOverride> {
+    return this.opts.resolveModelOverrides?.() ?? this.opts.modelOverrides ?? []
+  }
+
   override providerInfo(provider: string): LlmProviderInfo {
     return { id: provider, name: 'LocalForge' }
   }
@@ -89,16 +109,16 @@ export class ChatCompletionsAdapter extends LlmAdapter {
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     const models = await this.opts.cache.get()
-    const overrides = this.opts.modelOverrides ?? []
+    const overrides = this.getModelOverrides()
     const byId = new Map(overrides.map(o => [o.id, o]))
     return models.map((m: LmStudioLoadedModel) => {
       const o = byId.get(m.id)
       const contextWindow = o?.contextWindow ?? m.contextWindow
-      const defaultMaxTokens = o?.maxTokens
+      const defaultMaxTokens = o?.maxTokens ?? m.maxTokens
       return {
         provider,
         id: m.id,
-        name: o?.name ?? m.id,
+        name: o?.name ?? m.name ?? m.id,
         ...o?.description !== undefined ? { description: o.description } : {},
         ...contextWindow !== undefined ? { context: { contextWindow } } : {},
         ...defaultMaxTokens !== undefined ? { defaultMaxTokens } : {},
@@ -115,7 +135,7 @@ export class ChatCompletionsAdapter extends LlmAdapter {
     _signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
     const conn = this.opts.resolveConn()
-    const overrides = this.opts.modelOverrides ?? []
+    const overrides = this.getModelOverrides()
     const override = overrides.find(o => o.id === model)
     let discovered: LmStudioLoadedModel | undefined
     try {
@@ -126,17 +146,25 @@ export class ChatCompletionsAdapter extends LlmAdapter {
     const contextWindow = override?.contextWindow
       ?? discovered?.contextWindow
       ?? conn.defaultContextWindow
-      ?? 32_768
+      ?? DEFAULT_CONTEXT_WINDOW
     const defaultMaxTokens = override?.maxTokens
+      ?? discovered?.maxTokens
       ?? conn.defaultMaxTokens
-      ?? 4_096
+      ?? DEFAULT_MAX_TOKENS
+    const exposeReasoning = override?.reasoningStyle !== 'none' && (
+      isThinkingCapableModel(model)
+      || override?.reasoningBudget !== undefined
+      || override?.reasoningStyle !== undefined
+      || override?.enableThinking !== undefined
+    )
     return {
       provider,
       id: model,
-      name: override?.name ?? model,
+      name: override?.name ?? discovered?.name ?? model,
       ...override?.description !== undefined ? { description: override.description } : {},
       context: { contextWindow },
       defaultMaxTokens,
+      ...exposeReasoning ? { reasoning: MODEL_REASONING_INFO } : {},
       inputModalities: modelSupportsVision(override, discovered)
         ? (['text', 'image'] as const)
         : (['text'] as const),
@@ -146,7 +174,7 @@ export class ChatCompletionsAdapter extends LlmAdapter {
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const conn = this.opts.resolveConn()
     const key = await this.opts.resolveApiKey(conn)
-    const overrides = this.opts.modelOverrides ?? []
+    const overrides = this.getModelOverrides()
     const override = overrides.find(o => o.id === options.model)
 
     // -- 1. resolve context window and output cap
@@ -159,8 +187,12 @@ export class ChatCompletionsAdapter extends LlmAdapter {
     const contextWindow = override?.contextWindow
       ?? discovered?.contextWindow
       ?? conn.defaultContextWindow
-      ?? 32_768
-    const outputCap = options.maxTokens ?? override?.maxTokens ?? conn.defaultMaxTokens ?? 4_096
+      ?? DEFAULT_CONTEXT_WINDOW
+    const outputCap = options.maxTokens
+      ?? override?.maxTokens
+      ?? discovered?.maxTokens
+      ?? conn.defaultMaxTokens
+      ?? DEFAULT_MAX_TOKENS
 
     // -- 2. real token pre-flight (gpt-tokenizer), clamping outputCap to remaining headroom
     const counter = createTokenizer(options.model).count
@@ -172,9 +204,12 @@ export class ChatCompletionsAdapter extends LlmAdapter {
         CONTEXT_WINDOW_EXCEEDED_CODE,
       )
     }
+    const requestedMaxTokens = options.maxTokens ?? override?.maxTokens ?? discovered?.maxTokens
     const effectiveOptions = preflight.clamped
       ? { ...options, maxTokens: preflight.effectiveOutputCap }
-      : options
+      : (requestedMaxTokens !== undefined && options.maxTokens === undefined
+        ? { ...options, maxTokens: requestedMaxTokens }
+        : options)
 
     // -- 3. per-model concurrency limit
     const sem = this.semaphores.get(options.model) ??
@@ -199,11 +234,13 @@ export class ChatCompletionsAdapter extends LlmAdapter {
       // -- 5. build the wire request, applying preset and reasoning budget
       // Discovery is best-effort: when the native listing is unavailable,
       // keep the historical permissive default (images allowed).
-      let discovered: LmStudioLoadedModel | undefined
-      try {
-        discovered = (await this.opts.cache.get()).find(m => m.id === options.model)
-      } catch { /* cache probe failed; permissive default applies */ }
-      const visionEnabled = modelSupportsVision(override, discovered)
+      let postLoadDiscovered = discovered
+      if (postLoadDiscovered?.state !== 'loaded') {
+        try {
+          postLoadDiscovered = (await this.opts.cache.get()).find(m => m.id === options.model)
+        } catch { /* cache probe failed; permissive default applies */ }
+      }
+      const visionEnabled = modelSupportsVision(override, postLoadDiscovered)
       const baseBody = await serializeRequest(
         effectiveOptions,
         this.opts.resolveAttachments?.(),
@@ -214,7 +251,12 @@ export class ChatCompletionsAdapter extends LlmAdapter {
       )
       let body: WireRequest = baseBody
       body = applyPreset(body, override?.preset)
-      body = applyReasoningBudget(body, override?.reasoningBudget)
+      const reasoningOpts: ReasoningControlOptions = {
+        ...override?.reasoningStyle !== undefined ? { style: override.reasoningStyle } : {},
+        ...override?.enableThinking !== undefined ? { enableThinking: override.enableThinking } : {},
+        ...options.reasoningEffort !== undefined ? { reasoningEffort: options.reasoningEffort } : {},
+      }
+      body = applyReasoningBudget(body, override?.reasoningBudget, reasoningOpts)
 
       // -- 6. fallback chain
       const chain: readonly string[] = override?.fallback !== undefined && override.fallback.length > 0
@@ -289,12 +331,17 @@ export class ChatCompletionsAdapter extends LlmAdapter {
       throw new LlmError('empty response body', 'EMPTY_RESPONSE')
     }
 
+    let reasoningChars = 0
+    let textChars = 0
+
     try {
       for await (const chunk of translate(parseSse(response.body))) {
         if (firstTokenAt === undefined && chunk.type !== 'finish' && chunk.type !== 'usage') {
           firstTokenAt = performance.now()
           metrics.ttft.observe({ model }, (firstTokenAt - startedAt) / 1000)
         }
+        if (chunk.type === 'reasoning-delta') reasoningChars += chunk.text.length
+        if (chunk.type === 'text-delta') textChars += chunk.text.length
         if (chunk.type === 'usage') {
           const u = chunk.usage
           metrics.tokens.inc({ model, kind: 'input' }, u.inputTokens)
@@ -302,6 +349,21 @@ export class ChatCompletionsAdapter extends LlmAdapter {
           if (u.reasoningTokens !== undefined) {
             metrics.tokens.inc({ model, kind: 'reasoning' }, u.reasoningTokens)
           }
+        }
+        if (chunk.type === 'finish' && chunk.reason.kind === 'max-tokens') {
+          const msg = reasoningChars > 0 && reasoningChars > textChars * 2
+            ? 'response truncated at max_tokens (reasoning consumed most of output budget)'
+            : 'response truncated at max_tokens'
+          logger.warn(
+            {
+              model,
+              maxTokens: body.max_tokens,
+              thinkBudget: body.think_budget,
+              reasoningChars,
+              textChars,
+            },
+            msg,
+          )
         }
         yield chunk
       }

@@ -10,7 +10,12 @@
  * snapshot is logged. A bad snapshot at boot (no lastGood) propagates.
  */
 
-import type { Config, DocumentsConfig } from './schema.ts'
+import {
+  DEFAULT_CONTEXT_WINDOW,
+  DEFAULT_MAX_TOKENS,
+  type Config,
+  type DocumentsConfig,
+} from './schema.ts'
 
 export interface ResolvedConnection {
   baseURL: string
@@ -44,8 +49,8 @@ export function makeResolver(getConfig: () => Config): () => ResolvedConnection 
         listingCacheMs: raw.defaultConnection.listingCacheMs,
         maxConcurrentPerModel: raw.defaultConnection.maxConcurrentPerModel,
         retryPolicy: raw.defaultConnection.retryPolicy,
-        defaultContextWindow: raw.defaultContextWindow ?? 32_768,
-        defaultMaxTokens: raw.defaultMaxTokens ?? 4_096,
+        defaultContextWindow: raw.defaultContextWindow ?? DEFAULT_CONTEXT_WINDOW,
+        defaultMaxTokens: raw.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
         documents: raw.documents,
       }
       lastRaw = raw
