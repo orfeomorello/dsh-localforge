@@ -4,6 +4,16 @@ All notable changes to LocalForge are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-12-22
+
+### Added
+- **Autodiscovery for `capabilities.thinking`**: parses optional `capabilities.thinking` from `/api/v0/models` and `/v1/models` and resolves reasoning exposure via shared `modelExposesReasoning()` (explicit overrides → discovered capability → model-id heuristic)
+- **Gemma 4 reasoning controls & extended `/v1/models` discovery**: `defaultMaxTokens` raised to `16384`, hot-reloading `modelOverrides`, and native `think_budget` / `enable_thinking` support
+
+### Fixed
+- **SSE keepalive pulsing & real `idleWatchdog` enforcement**: `parseSse` and `parseAnthropicSse` now tap raw stream chunks (including `: keepalive` comments) to pulse `idleWatchdog`, adapters drive iteration via `watchdog.next(iter)`, and undici `UND_ERR_BODY_TIMEOUT` / `UND_ERR_HEADERS_TIMEOUT` errors are classified as `TIMEOUT` instead of `TRANSPORT`
+- **Multi-block `system` message formatting**: `flattenText()` now joins multiple text blocks in `role: 'system'` messages with `\n\n` instead of `''` in both OpenAI and Anthropic serializers
+
 ## [0.1.5] - 2026-12-17
 
 ### Fixed
