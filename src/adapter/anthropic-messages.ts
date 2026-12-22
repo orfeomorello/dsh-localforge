@@ -47,7 +47,6 @@ import { streamWithFallback } from '../lifecycle/fallback.ts'
 import {
   MODEL_REASONING_INFO,
   effortToBudget,
-  isThinkingCapableModel,
 } from '../lifecycle/reasoning.ts'
 import { fitAndClampContext } from '../lifecycle/token-estimator.ts'
 import { counterFor } from '../lifecycle/tokenizer.ts'
@@ -57,7 +56,7 @@ import {
   DEFAULT_MAX_TOKENS,
   type ReasoningStyle,
 } from '../config/schema.ts'
-import { modelSupportsVision } from '../config/model-capabilities.ts'
+import { modelExposesReasoning, modelSupportsVision } from '../config/model-capabilities.ts'
 import type { ResolvedConnection } from '../config/resolve.ts'
 import { serializeAnthropicRequest } from '../streaming/anthropic-serialize.ts'
 import { parseAnthropicSse } from '../streaming/anthropic-sse.ts'
@@ -165,12 +164,7 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
       ?? discovered?.maxTokens
       ?? conn.defaultMaxTokens
       ?? DEFAULT_MAX_TOKENS
-    const exposeReasoning = override?.reasoningStyle !== 'none' && (
-      isThinkingCapableModel(model)
-      || override?.reasoningBudget !== undefined
-      || override?.reasoningStyle !== undefined
-      || override?.enableThinking !== undefined
-    )
+    const exposeReasoning = modelExposesReasoning(model, override, discovered)
     return {
       provider,
       id: model,

@@ -40,7 +40,6 @@ import { streamWithFallback } from '../lifecycle/fallback.ts'
 import {
   MODEL_REASONING_INFO,
   applyReasoningBudget,
-  isThinkingCapableModel,
   type ReasoningControlOptions,
 } from '../lifecycle/reasoning.ts'
 import { fitAndClampContext } from '../lifecycle/token-estimator.ts'
@@ -51,7 +50,7 @@ import {
   DEFAULT_MAX_TOKENS,
   type ReasoningStyle,
 } from '../config/schema.ts'
-import { modelSupportsVision } from '../config/model-capabilities.ts'
+import { modelExposesReasoning, modelSupportsVision } from '../config/model-capabilities.ts'
 import type { ResolvedConnection } from '../config/resolve.ts'
 import { serializeRequest } from '../streaming/serialize.ts'
 import { parseSse } from '../streaming/sse.ts'
@@ -151,12 +150,7 @@ export class ChatCompletionsAdapter extends LlmAdapter {
       ?? discovered?.maxTokens
       ?? conn.defaultMaxTokens
       ?? DEFAULT_MAX_TOKENS
-    const exposeReasoning = override?.reasoningStyle !== 'none' && (
-      isThinkingCapableModel(model)
-      || override?.reasoningBudget !== undefined
-      || override?.reasoningStyle !== undefined
-      || override?.enableThinking !== undefined
-    )
+    const exposeReasoning = modelExposesReasoning(model, override, discovered)
     return {
       provider,
       id: model,

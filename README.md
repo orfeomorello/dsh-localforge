@@ -106,6 +106,12 @@ That's it. Point dsh at any conversation, select "LocalForge" as the
 provider, and traffic flows to LM Studio. Your DeepSeek API balance is
 untouched.
 
+> **Tip for tool calling on local/quantized models:** set `preset: code` (or
+> `precise`) on the model entry in `cordis.patch.yml` / settings if your server
+> defaults to a high temperature (`1.0`). LocalForge does not force a global
+> temperature override when `tools` are present because `dsh` sends tool schemas
+> on every turn.
+
 ## PDF, OCR & Vision Support
 
 Unlike LM Studio's desktop GUI (which parses attached PDFs client-side before

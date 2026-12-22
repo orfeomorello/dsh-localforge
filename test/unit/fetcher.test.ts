@@ -64,7 +64,7 @@ describe('fetchListing metadata discovery', () => {
               context_length: 262_144,
               max_output_tokens: 32_768,
               type: 'vlm',
-              capabilities: { vision: true },
+              capabilities: { vision: true, thinking: false },
             },
             {
               id: 'vllm-llama',
@@ -92,6 +92,7 @@ describe('fetchListing metadata discovery', () => {
         contextWindow: 262_144,
         maxTokens: 32_768,
         vision: true,
+        thinking: false,
       },
       {
         id: 'vllm-llama',
@@ -122,5 +123,6 @@ describe('fetchListing metadata discovery', () => {
     expect('contextWindow' in (rows[0] ?? {})).toBe(false)
     expect('maxTokens' in (rows[0] ?? {})).toBe(false)
     expect('vision' in (rows[0] ?? {})).toBe(false)
+    expect('thinking' in (rows[0] ?? {})).toBe(false)
   })
 })

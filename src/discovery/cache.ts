@@ -21,6 +21,7 @@ export interface LmStudioLoadedModel {
   maxTokens?: number
   state?: 'loaded' | 'not-loaded'
   vision?: boolean
+  thinking?: boolean
 }
 
 export class ListingCache {

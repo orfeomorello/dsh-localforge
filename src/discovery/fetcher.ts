@@ -140,6 +140,7 @@ function readModelMetadata(raw: unknown): LmStudioLoadedModel | undefined {
   const maxTokens = readMaxTokens(e)
   const state = readState(e)
   const vision = readVision(e)
+  const thinking = readThinking(e)
   return {
     id: e.id,
     ...name === undefined ? {} : { name },
@@ -147,6 +148,7 @@ function readModelMetadata(raw: unknown): LmStudioLoadedModel | undefined {
     ...maxTokens === undefined ? {} : { maxTokens },
     ...state === undefined ? {} : { state },
     ...vision === undefined ? {} : { vision },
+    ...thinking === undefined ? {} : { thinking },
   }
 }
 
@@ -202,6 +204,14 @@ function readVision(e: Record<string, unknown>): boolean | undefined {
   }
   for (const field of [e.input_modalities, e.modalities]) {
     if (Array.isArray(field) && field.includes('image')) return true
+  }
+  return undefined
+}
+
+function readThinking(e: Record<string, unknown>): boolean | undefined {
+  if (typeof e.capabilities === 'object' && e.capabilities !== null) {
+    const cap = (e.capabilities as Record<string, unknown>).thinking
+    if (typeof cap === 'boolean') return cap
   }
   return undefined
 }
