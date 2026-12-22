@@ -128,4 +128,15 @@ describe('serializeAnthropicRequest', () => {
     const body = await serializeAnthropicRequest(opts, undefined, 4096)
     expect(body.stream).toBe(true)
   })
+
+  it('joins multiple text blocks in a system message with blank lines', async () => {
+    const opts = makeOpts({
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'Section A.' }, { type: 'text', text: 'Section B.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      ],
+    })
+    const body = await serializeAnthropicRequest(opts, undefined, 4096)
+    expect(body.system).toBe('Section A.\n\nSection B.')
+  })
 })

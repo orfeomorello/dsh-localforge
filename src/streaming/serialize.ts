@@ -34,12 +34,14 @@ import type {
   WireTool,
 } from '../types/wire.ts'
 
-/** Join the text blocks of a message (used for user/tool-result content). */
-function flattenText(blocks: readonly ContentBlock[]): string {
-  return blocks
+/** Join the text blocks of a message (used for user/tool-result content, or system with separator). */
+function flattenText(blocks: readonly ContentBlock[], separator = ''): string {
+  const texts = blocks
     .filter((b): b is Extract<ContentBlock, { type: 'text' }> => b.type === 'text')
     .map(b => b.text)
-    .join('')
+  return separator.length > 0
+    ? texts.filter(t => t.length > 0).join(separator)
+    : texts.join('')
 }
 
 /** Encode one image reference into an OpenAI-compatible `data:` URL part. */
@@ -210,7 +212,7 @@ export async function serializeMessages(
   const wire: WireMessage[] = []
   for (const message of messages) {
     if (message.role === 'system') {
-      wire.push({ role: 'system', content: flattenText(message.content) })
+      wire.push({ role: 'system', content: flattenText(message.content, '\n\n') })
       continue
     }
     if (message.role === 'assistant') {

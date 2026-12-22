@@ -96,7 +96,10 @@ describe('ChatCompletionsAdapter (integration)', () => {
     const opts: GenerateOptions = {
       provider: 'localforge',
       model: 'qwen/qwen3-8b',
-      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] as never,
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'System A.' }, { type: 'text', text: 'System B.' }] },
+        { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      ] as never,
     }
     const chunks: string[] = []
     let finish: { kind: string } | undefined
@@ -106,6 +109,8 @@ describe('ChatCompletionsAdapter (integration)', () => {
     }
     expect(chunks.join('')).toBe('mock reply')
     expect(finish?.kind).toBe('stop')
+    const sent = mock.lastRequestBody as { messages: Array<{ role: string; content: string }> }
+    expect(sent.messages[0]).toEqual({ role: 'system', content: 'System A.\n\nSystem B.' })
   })
 
   it('does not attach images to a text-only model', async () => {

@@ -41,11 +41,13 @@ import type {
 } from '../types/wire.ts'
 
 /** Flatten the text blocks of a message's content. */
-function flattenText(blocks: readonly ContentBlock[]): string {
-  return blocks
+function flattenText(blocks: readonly ContentBlock[], separator = ''): string {
+  const texts = blocks
     .filter((b): b is Extract<ContentBlock, { type: 'text' }> => b.type === 'text')
     .map(b => b.text)
-    .join('')
+  return separator.length > 0
+    ? texts.filter(t => t.length > 0).join(separator)
+    : texts.join('')
 }
 
 /** Encode one image reference into an Anthropic image block. */
@@ -201,7 +203,7 @@ export async function serializeAnthropicRequest(
   const messages: AnthropicRequest['messages'] = []
   for (const m of options.messages) {
     if (m.role === 'system') {
-      const t = flattenText(m.content)
+      const t = flattenText(m.content, '\n\n')
       if (t.length > 0) systemTexts.push(t)
       continue
     }
