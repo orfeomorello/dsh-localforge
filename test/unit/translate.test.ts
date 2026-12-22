@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { isFetchTimeoutError } from '../../src/streaming/sse.ts'
 import { translate, mapFinishReason, mapUsage } from '../../src/streaming/translate.ts'
 
 /** Helper to convert an array into an async iterable for `translate`. */
@@ -119,5 +120,15 @@ describe('translate', () => {
     await expect(async () => {
       for await (const _c of translate(fromArray(chunks))) { /* drain */ }
     }).rejects.toThrow(/malformed SSE/i)
+  })
+})
+
+describe('isFetchTimeoutError', () => {
+  it('detects UND_ERR_BODY_TIMEOUT and HeadersTimeoutError in cause chains', () => {
+    const cause = Object.assign(new Error('Body Timeout Error'), { code: 'UND_ERR_BODY_TIMEOUT' })
+    const wrapped = new TypeError('terminated', { cause })
+    expect(isFetchTimeoutError(wrapped)).toBe(true)
+    expect(isFetchTimeoutError(Object.assign(new Error('hdr'), { name: 'HeadersTimeoutError' }))).toBe(true)
+    expect(isFetchTimeoutError(new Error('ECONNREFUSED'))).toBe(false)
   })
 })

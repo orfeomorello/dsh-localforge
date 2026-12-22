@@ -2,6 +2,8 @@
  * End-to-end test of the chat-completions adapter against a mock LM Studio.
  */
 
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -278,5 +280,85 @@ describe('ChatCompletionsAdapter (integration)', () => {
     for await (const _c of hotAdapter.stream(disableOpts)) { /* drain */ }
     const body2 = mock.lastRequestBody as { enable_thinking?: boolean }
     expect(body2.enable_thinking).toBe(false)
+  })
+
+  it('keeps SSE stream alive past streamIdleTimeoutMs when server sends : keepalive comments, and throws TIMEOUT on silent stream', async () => {
+    let mode: 'keepalive' | 'silent' = 'keepalive'
+    const srv = http.createServer((req, res) => {
+      if (req.url === '/api/v0/models') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ data: [{ id: 'qwen/qwen3-8b', type: 'llm', state: 'loaded', loaded_context_length: 32_768 }] }))
+        return
+      }
+      if (req.url === '/v1/chat/completions') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        res.flushHeaders()
+        if (mode === 'keepalive') {
+          let count = 0
+          const timer = setInterval(() => {
+            count++
+            res.write(': keepalive\n\n')
+            if (count >= 4) {
+              clearInterval(timer)
+              res.write('data: ' + JSON.stringify({
+                id: '1', object: 'chat.completion.chunk', created: 0, model: 'qwen/qwen3-8b',
+                choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }],
+              }) + '\n\n')
+              res.write('data: [DONE]\n\n')
+              res.end()
+            }
+          }, 60)
+          req.on('close', () => clearInterval(timer))
+        }
+        return
+      }
+      res.writeHead(404).end()
+    })
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', resolve))
+    const addr = srv.address() as AddressInfo
+    const kaBase = `http://127.0.0.1:${addr.port}/v1`
+    const kaAdapter = new ChatCompletionsAdapter({
+      resolveConn: () => ({
+        baseURL: kaBase,
+        apiKeyEnv: undefined,
+        requestTimeoutMs: 5_000,
+        streamIdleTimeoutMs: 150,
+        discoveryTimeoutMs: 2_000,
+        listingCacheMs: 10_000,
+        maxConcurrentPerModel: 1,
+        retryPolicy: { maxAttempts: 1, initialDelayMs: 0, backoffMultiplier: 1, maxDelayMs: 0 },
+      }),
+      resolveApiKey: async () => 'lm-studio',
+      cache: new ListingCache(() => fetchListing(kaBase, 'lm-studio', 2_000), () => 10_000),
+    })
+
+    try {
+      const chunks: string[] = []
+      for await (const c of kaAdapter.stream({
+        provider: 'localforge',
+        model: 'qwen/qwen3-8b',
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] as never,
+      })) {
+        if (c.type === 'text-delta') chunks.push(c.text)
+      }
+      expect(chunks.join('')).toBe('ok')
+
+      mode = 'silent'
+      let caught: unknown
+      try {
+        for await (const _c of kaAdapter.stream({
+          provider: 'localforge',
+          model: 'qwen/qwen3-8b',
+          messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] as never,
+        })) { /* drain */ }
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(LlmError)
+      expect((caught as LlmError).code).toBe('TIMEOUT')
+    } finally {
+      srv.closeAllConnections?.()
+      await new Promise<void>((resolve, reject) => srv.close(e => e ? reject(e) : resolve()))
+    }
   })
 })

@@ -53,7 +53,7 @@ import {
 import { modelExposesReasoning, modelSupportsVision } from '../config/model-capabilities.ts'
 import type { ResolvedConnection } from '../config/resolve.ts'
 import { serializeRequest } from '../streaming/serialize.ts'
-import { parseSse } from '../streaming/sse.ts'
+import { isFetchTimeoutError, parseSse } from '../streaming/sse.ts'
 import { translate } from '../streaming/translate.ts'
 import { logger } from '../observability/log.ts'
 import { metrics } from '../observability/metrics.ts'
@@ -298,10 +298,15 @@ export class ChatCompletionsAdapter extends LlmAdapter {
         signal: watchdog.signal,
       })
     } catch (err) {
-      metrics.errors.inc({ model, code: 'TRANSPORT' })
       if (options.signal?.aborted) {
+        metrics.errors.inc({ model, code: 'ABORTED' })
         throw new LlmError('caller aborted', 'ABORTED', { cause: err })
       }
+      if (isFetchTimeoutError(err)) {
+        metrics.errors.inc({ model, code: 'TIMEOUT' })
+        throw new LlmError(`request timed out waiting for server headers`, 'TIMEOUT', { cause: err })
+      }
+      metrics.errors.inc({ model, code: 'TRANSPORT' })
       throw new LlmError(
         `Cannot reach LM Studio server at ${conn.baseURL}: ${(err as Error).message}. Make sure the Local Server is running in LM Studio (Developer tab -> Status: Running, or run "lms server start").`,
         'TRANSPORT',
@@ -328,8 +333,12 @@ export class ChatCompletionsAdapter extends LlmAdapter {
     let reasoningChars = 0
     let textChars = 0
 
+    const iter = translate(parseSse(response.body, () => watchdog.pulse()))[Symbol.asyncIterator]()
     try {
-      for await (const chunk of translate(parseSse(response.body))) {
+      for (;;) {
+        const next = await watchdog.next(iter)
+        if (next.done) break
+        const chunk = next.value
         if (firstTokenAt === undefined && chunk.type !== 'finish' && chunk.type !== 'usage') {
           firstTokenAt = performance.now()
           metrics.ttft.observe({ model }, (firstTokenAt - startedAt) / 1000)
@@ -362,9 +371,9 @@ export class ChatCompletionsAdapter extends LlmAdapter {
         yield chunk
       }
     } catch (err) {
-      if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
+      if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined || isFetchTimeoutError(err)) {
         metrics.errors.inc({ model, code: 'TIMEOUT' })
-        throw new LlmError(`stream idle ${conn.streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: err })
+        throw new LlmError(`stream idle ${conn.streamIdleTimeoutMs}ms (no SSE data received from server)`, 'TIMEOUT', { cause: err })
       }
       if (options.signal?.aborted) {
         throw new LlmError('caller aborted', 'ABORTED', { cause: err })
@@ -377,6 +386,7 @@ export class ChatCompletionsAdapter extends LlmAdapter {
         { cause: err },
       )
     } finally {
+      await iter.return?.(undefined).catch(() => {})
       controller.abort()
     }
   }

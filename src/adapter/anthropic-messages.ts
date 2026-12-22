@@ -61,6 +61,7 @@ import type { ResolvedConnection } from '../config/resolve.ts'
 import { serializeAnthropicRequest } from '../streaming/anthropic-serialize.ts'
 import { parseAnthropicSse } from '../streaming/anthropic-sse.ts'
 import { translateAnthropic } from '../streaming/anthropic-translate.ts'
+import { isFetchTimeoutError } from '../streaming/sse.ts'
 import { metrics } from '../observability/metrics.ts'
 import type { AnthropicRequest } from '../types/wire.ts'
 
@@ -348,10 +349,15 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
         signal: watchdog.signal,
       })
     } catch (err) {
-      metrics.errors.inc({ model, code: 'TRANSPORT' })
       if (options.signal?.aborted) {
+        metrics.errors.inc({ model, code: 'ABORTED' })
         throw new LlmError('caller aborted', 'ABORTED', { cause: err })
       }
+      if (isFetchTimeoutError(err)) {
+        metrics.errors.inc({ model, code: 'TIMEOUT' })
+        throw new LlmError(`request timed out waiting for server headers`, 'TIMEOUT', { cause: err })
+      }
+      metrics.errors.inc({ model, code: 'TRANSPORT' })
       throw new LlmError(
         `Cannot reach LM Studio server at ${conn.baseURLNoV1}: ${(err as Error).message}. Make sure the Local Server is running in LM Studio (Developer tab -> Status: Running, or run "lms server start").`,
         'TRANSPORT',
@@ -377,8 +383,12 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
       throw new LlmError('empty response body', 'EMPTY_RESPONSE')
     }
 
+    const iter = translateAnthropic(parseAnthropicSse(response.body, () => watchdog.pulse()))[Symbol.asyncIterator]()
     try {
-      for await (const chunk of translateAnthropic(parseAnthropicSse(response.body))) {
+      for (;;) {
+        const next = await watchdog.next(iter)
+        if (next.done) break
+        const chunk = next.value
         if (firstTokenAt === undefined && chunk.type !== 'finish' && chunk.type !== 'usage') {
           firstTokenAt = performance.now()
           metrics.ttft.observe({ model }, (firstTokenAt - startedAt) / 1000)
@@ -390,9 +400,9 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
         yield chunk
       }
     } catch (err) {
-      if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
+      if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined || isFetchTimeoutError(err)) {
         metrics.errors.inc({ model, code: 'TIMEOUT' })
-        throw new LlmError(`stream idle ${conn.streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: err })
+        throw new LlmError(`stream idle ${conn.streamIdleTimeoutMs}ms (no SSE data received from server)`, 'TIMEOUT', { cause: err })
       }
       if (options.signal?.aborted) {
         throw new LlmError('caller aborted', 'ABORTED', { cause: err })
@@ -405,6 +415,7 @@ export class AnthropicMessagesAdapter extends LlmAdapter {
         { cause: err },
       )
     } finally {
+      await iter.return?.(undefined).catch(() => {})
       controller.abort()
     }
   }

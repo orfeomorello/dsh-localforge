@@ -18,6 +18,7 @@
 
 import { EventSourceParserStream } from 'eventsource-parser/stream'
 import { LlmError } from '@deepseek-ai/dsh-llm'
+import { tapStreamActivity } from './sse.ts'
 import type { AnthropicEvent } from '../types/wire.ts'
 
 const MESSAGE_STOP: AnthropicEvent = { type: 'message_stop' }
@@ -29,12 +30,14 @@ const MESSAGE_STOP: AnthropicEvent = { type: 'message_stop' }
  * translate layer sees it as a stream error.
  *
  * @param stream - raw SSE bytes; reads may split anywhere.
+ * @param onActivity - optional callback invoked on every raw stream chunk.
  * @returns each event in arrival order, `message_stop` last.
  */
 export async function* parseAnthropicSse(
   stream: ReadableStream<BufferSource>,
+  onActivity?: () => void,
 ): AsyncGenerator<AnthropicEvent> {
-  const events = stream
+  const events = tapStreamActivity(stream, onActivity)
     .pipeThrough(new TextDecoderStream() as unknown as ReadableWritablePair<string, BufferSource>)
     .pipeThrough(new EventSourceParserStream())
   for await (const { event, data } of events as unknown as AsyncIterable<{ event?: string; data: string }>) {
